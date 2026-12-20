@@ -1,68 +1,29 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
+"""Copy each native page under the SDK lock. Never hold it across a yield."""
 
-"""
-搜索结果处理模块
-Search result module
-"""
-
-import os
 import ctypes
-from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional, Union
-import struct
-import time
+import ntpath
+from operator import index
 
-from ..utils.time_utils import filetime_to_datetime, filetime_to_str, DEBUG
+from .dll_loader import SDK_LOCK, UINT64
+from ..constants import RequestFlag as Flag
+from ..exceptions import EverythingError
+from ..utils.time_utils import _format, _legacy_date, _timestamp, MAX_WINDOWS_TICKS
+
+PAGE_SIZE = 4096
 
 
 class FileResult:
-    """单个文件或文件夹的搜索结果"""
+    """One editable row. All optional fields are None when unavailable."""
 
     def __init__(
-        self,
-        name: str,
-        path: str,
-        full_path: Optional[str] = None,
-        size: Optional[int] = None,
-        date_created: Optional[Union[datetime, str]] = None,
-        date_modified: Optional[Union[datetime, str]] = None,
-        date_accessed: Optional[Union[datetime, str]] = None,
-        date_run: Optional[Union[datetime, str]] = None,
-        extension: Optional[str] = None,
-        attributes: Optional[int] = None,
-        is_file: bool = True,
-        is_folder: bool = False,
-        is_volume: bool = False,
-        run_count: Optional[int] = None,
-        highlighted_name: Optional[str] = None,
-        highlighted_path: Optional[str] = None,
+        self, name, path, full_path=None, size=None, date_created=None, date_modified=None,
+        date_accessed=None, date_run=None, extension=None, attributes=None, is_file=True,
+        is_folder=False, is_volume=False, run_count=None, highlighted_name=None,
+        highlighted_path=None,
     ):
-        """初始化文件结果
-
-        Args:
-            name: 文件名
-            path: 文件路径
-            full_path: 完整路径（包含文件名）
-            size: 文件大小（字节）
-            date_created: 创建日期
-            date_modified: 修改日期
-            date_accessed: 访问日期
-            date_run: 运行日期
-            extension: 文件扩展名
-            attributes: 文件属性
-            is_file: 是否为文件
-            is_folder: 是否为文件夹
-            is_volume: 是否为卷
-            run_count: 运行次数
-            highlighted_name: 高亮显示的文件名
-            highlighted_path: 高亮显示的路径
-        """
         self.name = name
         self.path = path
-        self.full_path = full_path or (
-            os.path.join(path, name) if path and name else None
-        )
+        self.full_path = full_path or (ntpath.join(path, name) if path and name else None)
         self.size = size
         self.date_created = date_created
         self.date_modified = date_modified
@@ -77,378 +38,137 @@ class FileResult:
         self.highlighted_name = highlighted_name
         self.highlighted_path = highlighted_path
 
-    def to_dict(self) -> Dict[str, Any]:
-        """将结果转换为字典
+    def to_dict(self):
+        return vars(self).copy()
 
-        Returns:
-            包含所有属性的字典
-        """
-        return {
-            "name": self.name,
-            "path": self.path,
-            "full_path": self.full_path,
-            "size": self.size,
-            "date_created": self.date_created,
-            "date_modified": self.date_modified,
-            "date_accessed": self.date_accessed,
-            "date_run": self.date_run,
-            "extension": self.extension,
-            "attributes": self.attributes,
-            "is_file": self.is_file,
-            "is_folder": self.is_folder,
-            "is_volume": self.is_volume,
-            "run_count": self.run_count,
-            "highlighted_name": self.highlighted_name,
-            "highlighted_path": self.highlighted_path,
-        }
-
-    def __str__(self) -> str:
-        """字符串表示
-
-        Returns:
-            结果的字符串表示
-        """
+    def __str__(self):
         return f"{self.full_path} {'(文件夹)' if self.is_folder else ''}"
 
-    def __repr__(self) -> str:
-        """对象表示
-
-        Returns:
-            对象的字符串表示
-        """
+    def __repr__(self):
         return f"FileResult(name='{self.name}', path='{self.path}', is_file={self.is_file})"
 
 
+def _read_uint64(getter, i):
+    value = UINT64()
+    if getter(i, value) and value.value != MAX_WINDOWS_TICKS:
+        return value.value
+
+
+def _full_path(dll, i):
+    get = dll.Everything_GetResultFullPathNameW
+    length = get(i, None, 0)
+    if not length:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    get(i, buf, len(buf))
+    return buf.value
+
+
+def _rows(dll, count, convert_date):
+    flags = dll.Everything_GetResultListRequestFlags()
+
+    def date(getter, i):
+        ticks = _read_uint64(getter, i)
+        if ticks:
+            return _format(_timestamp(ticks)) if convert_date else _legacy_date(ticks)
+
+    # Resolve the field mask once per page, not once per cell.
+    get_name = dll.Everything_GetResultFileNameW if flags & Flag.FILE_NAME else None
+    get_path = dll.Everything_GetResultPathW if flags & Flag.PATH else None
+    full_path = flags & Flag.FULL_PATH_AND_FILE_NAME
+    get_size = dll.Everything_GetResultSize if flags & Flag.SIZE else None
+    created = dll.Everything_GetResultDateCreated if flags & Flag.DATE_CREATED else None
+    modified = dll.Everything_GetResultDateModified if flags & Flag.DATE_MODIFIED else None
+    accessed = dll.Everything_GetResultDateAccessed if flags & Flag.DATE_ACCESSED else None
+    run = dll.Everything_GetResultDateRun if flags & Flag.DATE_RUN else None
+    ext = dll.Everything_GetResultExtensionW if flags & Flag.EXTENSION else None
+    attributes = dll.Everything_GetResultAttributes if flags & Flag.ATTRIBUTES else None
+    runs = dll.Everything_GetResultRunCount if flags & Flag.RUN_COUNT else None
+    highlight = dll.Everything_GetResultHighlightedFileNameW if flags & Flag.HIGHLIGHTED_FILE_NAME else None
+    location = dll.Everything_GetResultHighlightedPathW if flags & Flag.HIGHLIGHTED_PATH else None
+
+    for i in range(count):
+        name = get_name(i) if get_name else None
+        path = get_path(i) if get_path else None
+        full = _full_path(dll, i) if full_path and not (path and name) else None
+        yield (
+            name, path, full, _read_uint64(get_size, i) if get_size else None,
+            date(created, i) if created else None, date(modified, i) if modified else None,
+            date(accessed, i) if accessed else None, date(run, i) if run else None,
+            ext(i) if ext else None, attributes(i) if attributes else None,
+            bool(dll.Everything_IsFileResult(i)), bool(dll.Everything_IsFolderResult(i)),
+            bool(dll.Everything_IsVolumeResult(i)), runs(i) if runs else None,
+            highlight(i) if highlight else None, location(i) if location else None,
+        )
+
+
 class ResultSet:
-    """搜索结果集合，负责从Everything中获取和处理搜索结果"""
+    """Visible rows, with the unbounded match count in total_results."""
 
-    def __init__(
-        self, dll, max_results: Optional[int] = None, convert_date: bool = True
-    ):
-        """初始化结果集
+    def __init__(self, dll, max_results=None, convert_date=True, *, _query=None):
+        if max_results is not None and index(max_results) < 0:
+            raise ValueError("max_results must be non-negative")
+        self._query, self._convert_date = _query, convert_date
+        self._counts = None
+        with SDK_LOCK:
+            if _query is None:  # Direct construction reads the current SDK window.
+                self._total_results = dll.Everything_GetNumResults()
+                self._counts = (dll.Everything_GetTotFileResults(), dll.Everything_GetTotFolderResults())
+            else:
+                _query.run(0, PAGE_SIZE if max_results is None else min(PAGE_SIZE, max_results))
+                self._total_results = dll.Everything_GetTotResults()
+            self._length = self._total_results if max_results is None else min(self._total_results, max_results)
+            count = min(PAGE_SIZE, self._length) if _query else self._length
+            self._first = self._copy(dll, count)
 
-        Args:
-            dll: Everything DLL实例
-            max_results: 最大结果数量，None表示所有结果
-            convert_date: 是否将时间转换为datetime对象，False则使用字符串
-        """
-        self._dll = dll
-        self._convert_date = convert_date
+    def _copy(self, dll, count):
+        if dll.Everything_GetNumResults() < count:
+            raise EverythingError("索引变化导致返回行数不足，请重新搜索")
+        return tuple(_rows(dll, count, self._convert_date))
 
-        self._total_results = dll.Everything_GetNumResults()
-        self._total_files = dll.Everything_GetTotFileResults()
-        self._total_folders = dll.Everything_GetTotFolderResults()
+    def _select(self, indices):
+        start, page = 0, self._first
+        for i in indices:
+            if not start <= i < start + len(page):
+                start = i // PAGE_SIZE * PAGE_SIZE
+                if start == 0:
+                    page = self._first
+                else:
+                    count = min(PAGE_SIZE, len(self) - start)
+                    with SDK_LOCK:
+                        self._query.run(start, count)
+                        page = self._copy(self._query.dll, count)
+            yield FileResult(*page[i - start])
 
-        self._max_results = (
-            max_results if max_results is not None else self._total_results
-        )
+    def __len__(self):
+        return self._length
 
-    def __len__(self) -> int:
-        """结果数量
+    def __iter__(self):
+        return self._select(range(len(self)))
 
-        Returns:
-            结果集中的项目数量
-        """
-        return min(self._total_results, self._max_results)
+    def __getitem__(self, key):
+        indices = range(len(self))[key]
+        if isinstance(key, slice):
+            return list(self._select(indices))
+        return next(self._select((indices,)))
 
-    def __iter__(self) -> Iterator[FileResult]:
-        """迭代结果集"""
-        for i in range(min(self._total_results, self._max_results)):
-            try:
-                result = self._get_result_item(i)
-                if result:
-                    yield result
-            except Exception as e:
-                if DEBUG:
-                    print(f"处理结果项 {i} 时出错: {e}")
-                continue  # 跳过出错的项，继续处理下一项
-
-    def _get_result_item(self, index: int) -> FileResult:
-        """获取指定索引的结果
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            FileResult对象
-        """
-        # 基本信息
-        file_name = self._dll.Everything_GetResultFileNameW(index)
-        path = self._dll.Everything_GetResultPathW(index)
-
-        # 文件类型
-        is_file = bool(self._dll.Everything_IsFileResult(index))
-        is_folder = bool(self._dll.Everything_IsFolderResult(index))
-        is_volume = bool(self._dll.Everything_IsVolumeResult(index))
-        extension = self._dll.Everything_GetResultExtensionW(index)
-
-        # 大小
-        size = self._get_size(index)
-
-        # 日期
-        date_created = self._get_date_created(index)
-        date_modified = self._get_date_modified(index)
-        date_accessed = self._get_date_accessed(index)
-        date_run = self._get_date_run(index)
-
-        # 其他属性
-        attributes = self._get_attributes(index)
-        run_count = self._get_run_count(index)
-
-        # 高亮信息
-        highlighted_name = self._get_highlighted_name(index)
-        highlighted_path = self._get_highlighted_path(index)
-
-        return FileResult(
-            name=file_name,
-            path=path,
-            size=size,
-            date_created=date_created,
-            date_modified=date_modified,
-            date_accessed=date_accessed,
-            date_run=date_run,
-            extension=extension,
-            attributes=attributes,
-            is_file=is_file,
-            is_folder=is_folder,
-            is_volume=is_volume,
-            run_count=run_count,
-            highlighted_name=highlighted_name,
-            highlighted_path=highlighted_path,
-        )
-
-    def _get_size(self, index: int) -> Optional[int]:
-        """获取文件大小
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            文件大小（字节）
-        """
-        buffer = ctypes.c_ulonglong(0)
-        self._dll.Everything_GetResultSize(index, buffer)
-        return buffer.value if buffer.value != 0xFFFFFFFFFFFFFFFF else None
-
-    def _get_date_created(self, index: int) -> Optional[Union[datetime, str]]:
-        """获取创建日期
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            创建日期，格式取决于convert_date设置
-        """
-        try:
-            buffer = ctypes.c_ulonglong(0)
-            self._dll.Everything_GetResultDateCreated(index, buffer)
-
-            if buffer.value == 0 or buffer.value == 0xFFFFFFFFFFFFFFFF:
-                return None
-
-            # 检查时间戳是否在有效范围内
-            microsecs = (buffer.value - 116444736000000000.0) / 10000000.0
-            current_time = time.time()
-            if microsecs < 0 or microsecs > current_time + 3153600000:  # 现在+100年
-                return None
-
-            filetime = struct.pack("<Q", buffer.value)
-            if self._convert_date:
-                try:
-                    return filetime_to_datetime(filetime)
-                except Exception as e:
-                    if DEBUG:
-                        print(f"创建日期转换错误: {e}")
-                    return None
-            return filetime_to_str(filetime)
-        except Exception as e:
-            if DEBUG:
-                print(f"获取创建日期错误: {e}")
-            return None
-
-    def _get_date_modified(self, index: int) -> Optional[Union[datetime, str]]:
-        """获取修改日期
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            修改日期，格式取决于convert_date设置
-        """
-        try:
-            buffer = ctypes.c_ulonglong(0)
-            self._dll.Everything_GetResultDateModified(index, buffer)
-
-            if buffer.value == 0 or buffer.value == 0xFFFFFFFFFFFFFFFF:
-                return None
-
-            # 检查时间戳是否在有效范围内
-            microsecs = (buffer.value - 116444736000000000.0) / 10000000.0
-            current_time = time.time()
-            if microsecs < 0 or microsecs > current_time + 3153600000:  # 现在+100年
-                return None
-
-            filetime = struct.pack("<Q", buffer.value)
-            if self._convert_date:
-                try:
-                    return filetime_to_datetime(filetime)
-                except Exception as e:
-                    if DEBUG:
-                        print(f"修改日期转换错误: {e}")
-                    return None
-            return filetime_to_str(filetime)
-        except Exception as e:
-            if DEBUG:
-                print(f"获取修改日期错误: {e}")
-            return None
-
-    def _get_date_accessed(self, index: int) -> Optional[Union[datetime, str]]:
-        """获取访问日期"""
-        try:
-            buffer = ctypes.c_ulonglong(0)
-            self._dll.Everything_GetResultDateAccessed(index, buffer)
-
-            # 调试输出
-            if DEBUG:
-                print(
-                    f"winticks: {buffer.value}, microsecs: {(buffer.value - 116444736000000000.0) / 10000000.0}"
-                )
-
-            # 增加对无效值的检查
-            if buffer.value == 0 or buffer.value == 0xFFFFFFFFFFFFFFFF:
-                return None
-
-            # 检查时间戳是否在有效范围内
-            microsecs = (buffer.value - 116444736000000000.0) / 10000000.0
-            current_time = time.time()
-            if microsecs < 0 or microsecs > current_time + 3153600000:  # 现在+100年
-                return None
-
-            filetime = struct.pack("<Q", buffer.value)
-            if self._convert_date:
-                try:
-                    return filetime_to_datetime(filetime)
-                except Exception as e:
-                    if DEBUG:
-                        print(f"日期转换错误: {e}")
-                    return None
-            return filetime_to_str(filetime)
-        except Exception as e:
-            if DEBUG:
-                print(f"获取访问日期错误: {e}")
-            return None
-
-    def _get_date_run(self, index: int) -> Optional[Union[datetime, str]]:
-        """获取运行日期
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            运行日期，格式取决于convert_date设置
-        """
-        try:
-            buffer = ctypes.c_ulonglong(0)
-            self._dll.Everything_GetResultDateRun(index, buffer)
-
-            if buffer.value == 0 or buffer.value == 0xFFFFFFFFFFFFFFFF:
-                return None
-
-            # 检查时间戳是否在有效范围内
-            microsecs = (buffer.value - 116444736000000000.0) / 10000000.0
-            current_time = time.time()
-            if microsecs < 0 or microsecs > current_time + 3153600000:  # 现在+100年
-                return None
-
-            filetime = struct.pack("<Q", buffer.value)
-            if self._convert_date:
-                try:
-                    return filetime_to_datetime(filetime)
-                except Exception as e:
-                    if DEBUG:
-                        print(f"运行日期转换错误: {e}")
-                    return None
-            return filetime_to_str(filetime)
-        except Exception as e:
-            if DEBUG:
-                print(f"获取运行日期错误: {e}")
-            return None
-
-    def _get_attributes(self, index: int) -> int:
-        """获取文件属性
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            文件属性位掩码
-        """
-        return self._dll.Everything_GetResultAttributes(index)
-
-    def _get_run_count(self, index: int) -> int:
-        """获取运行次数
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            运行次数
-        """
-        return self._dll.Everything_GetResultRunCount(index)
-
-    def _get_highlighted_name(self, index: int) -> Optional[str]:
-        """获取高亮文件名
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            高亮的文件名
-        """
-        return self._dll.Everything_GetResultHighlightedFileNameW(index)
-
-    def _get_highlighted_path(self, index: int) -> Optional[str]:
-        """获取高亮路径
-
-        Args:
-            index: 结果索引
-
-        Returns:
-            高亮的路径
-        """
-        return self._dll.Everything_GetResultHighlightedPathW(index)
-
-    def to_list(self) -> List[Dict[str, Any]]:
-        """将结果集转换为字典列表
-
-        Returns:
-            字典列表
-        """
-        return [item.to_dict() for item in self]
+    def to_list(self):
+        return [row.to_dict() for row in self]
 
     @property
-    def total_results(self) -> int:
-        """结果总数
-
-        Returns:
-            总结果数
-        """
+    def total_results(self):
         return self._total_results
 
-    @property
-    def total_files(self) -> int:
-        """文件总数
-
-        Returns:
-            文件总数
-        """
-        return self._total_files
+    def _split_counts(self):
+        if self._counts is None:
+            _, files, folders = self._query.counts()
+            self._counts = files, folders
+        return self._counts
 
     @property
-    def total_folders(self) -> int:
-        """文件夹总数
+    def total_files(self):
+        return self._split_counts()[0]
 
-        Returns:
-            文件夹总数
-        """
-        return self._total_folders
+    @property
+    def total_folders(self):
+        return self._split_counts()[1]

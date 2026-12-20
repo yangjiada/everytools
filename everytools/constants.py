@@ -1,10 +1,4 @@
-#!/usr/bin/env python
-# -*- coding: utf-8 -*-
-
-"""
-Everything SDK 常量定义模块
-Constants module for Everything SDK
-"""
+"""Everything SDK integer constants."""
 
 from enum import IntEnum, IntFlag
 
@@ -40,9 +34,7 @@ class RequestFlag(IntFlag):
     DATE_RECENTLY_CHANGED = 0x00001000  # 最近更改日期 (Date recently changed)
     HIGHLIGHTED_FILE_NAME = 0x00002000  # 高亮文件名 (Highlighted file name)
     HIGHLIGHTED_PATH = 0x00004000  # 高亮路径 (Highlighted path)
-    HIGHLIGHTED_FULL_PATH_AND_FILE_NAME = (
-        0x00008000  # 高亮完整路径和文件名 (Highlighted full path and file name)
-    )
+    HIGHLIGHTED_FULL_PATH_AND_FILE_NAME = 0x00008000  # 高亮完整路径和文件名 (Highlighted full path and file name)
 
 
 class SortType(IntEnum):
@@ -64,20 +56,12 @@ class SortType(IntEnum):
     DATE_MODIFIED_DESCENDING = 14  # 修改日期降序 (Date modified descending)
     ATTRIBUTES_ASCENDING = 15  # 属性升序 (Attributes ascending)
     ATTRIBUTES_DESCENDING = 16  # 属性降序 (Attributes descending)
-    FILE_LIST_FILENAME_ASCENDING = (
-        17  # 文件列表文件名升序 (File list filename ascending)
-    )
-    FILE_LIST_FILENAME_DESCENDING = (
-        18  # 文件列表文件名降序 (File list filename descending)
-    )
+    FILE_LIST_FILENAME_ASCENDING = 17  # 文件列表文件名升序 (File list filename ascending)
+    FILE_LIST_FILENAME_DESCENDING = 18  # 文件列表文件名降序 (File list filename descending)
     RUN_COUNT_ASCENDING = 19  # 运行次数升序 (Run count ascending)
     RUN_COUNT_DESCENDING = 20  # 运行次数降序 (Run count descending)
-    DATE_RECENTLY_CHANGED_ASCENDING = (
-        21  # 最近更改日期升序 (Date recently changed ascending)
-    )
-    DATE_RECENTLY_CHANGED_DESCENDING = (
-        22  # 最近更改日期降序 (Date recently changed descending)
-    )
+    DATE_RECENTLY_CHANGED_ASCENDING = 21  # 最近更改日期升序 (Date recently changed ascending)
+    DATE_RECENTLY_CHANGED_DESCENDING = 22  # 最近更改日期降序 (Date recently changed descending)
     DATE_ACCESSED_ASCENDING = 23  # 访问日期升序 (Date accessed ascending)
     DATE_ACCESSED_DESCENDING = 24  # 访问日期降序 (Date accessed descending)
     DATE_RUN_ASCENDING = 25  # 运行日期升序 (Date run ascending)
