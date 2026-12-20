@@ -6,7 +6,7 @@
 pip install everytools
 ```
 
-在本仓库试用未发布的改动时，运行 `python -m pip install -e .`。已有的 `EveryTools`、`Search`、`SearchBuilder` 和 `everytools.core` 调用均可继续使用。版本号仍为 0.2.2，下面介绍的是当前工作树。
+当前版本为 **0.2.3**，重点优化查询性能、减少代码冗余，并保留 `EveryTools`、`Search`、`SearchBuilder` 和 `everytools.core` 的兼容接口。在本仓库进行开发或试用时，运行 `python -m pip install -e .`。
 
 ## 取前十个结果
 
@@ -115,6 +115,7 @@ except EverythingError as exc:
 
 | 版本 | 更新 | 日期 |
 | --- | --- | --- |
+| 0.2.3 | 重构查询与 SDK 调用，支持 SDK 端结果限量和分页读取，优化结果获取及计数性能，精简代码并保持已有接口兼容 | 2026-12-20 |
 | 0.2.2 | 修复新方法丢失文件大小和日期 | 2025-07-20 |
 | 0.2.1 | 修复日期过滤器 | 2025-07-19 |
 | 0.2.0 | 引入 Search、SearchBuilder 和过滤器 | 2025-07-19 |
